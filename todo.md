@@ -5,7 +5,7 @@
 
 2. 政治偏頗
   - NER+Opnion Mining對各實體assessment評價，集中eval orginization (A set 做azure純血NER)
-  - (B set 用 schema直接打)
+  - (B set 用 LLM直接打)
 
 3. 比較中立改寫與原標題(DEPRECATED)
   - 展示步驟1中生成的摘要與原標題，extrative內文與abstructive摘要比較
