@@ -1,6 +1,7 @@
 import dotenv
 import os
 import warnings
+from functools import lru_cache
 from azure.ai.textanalytics import (
     TextAnalyticsClient,
     AnalyzeSentimentAction,
@@ -13,27 +14,45 @@ from azure.core.credentials import AzureKeyCredential
 from pprint import pprint
 
 dotenv.load_dotenv()
-endpoint = os.getenv("AZURE_LANG_SERVICE_ENDPOINT")
-key = os.getenv("AZURE_LANG_SERVICE_KEY")
-trans_endpoint = os.getenv("AZURE_TRANS_ENDPOINT")
-trans_key = os.getenv("AZURE_TRANS_KEY")
-trans_region = 'japaneast'
-client = TextAnalyticsClient(endpoint=endpoint, credential=AzureKeyCredential(key))
-translation_client = TextTranslationClient(endpoint=trans_endpoint, credential=AzureKeyCredential(trans_key),region=trans_region)
+
+
+@lru_cache(maxsize=1)
+def language_client():
+    return TextAnalyticsClient(
+        endpoint=os.environ["AZURE_LANG_SERVICE_ENDPOINT"],
+        credential=AzureKeyCredential(os.environ["AZURE_LANG_SERVICE_KEY"]),
+        connection_timeout=5, read_timeout=15, retry_total=0, polling_interval=2,
+    )
+
+
+@lru_cache(maxsize=1)
+def translation_client():
+    return TextTranslationClient(
+        endpoint=os.environ["AZURE_TRANS_ENDPOINT"],
+        credential=AzureKeyCredential(os.environ["AZURE_TRANS_KEY"]),
+        region="japaneast", connection_timeout=5, read_timeout=15, retry_total=0,
+    )
+
+
+def completed_documents(poller):
+    poller.wait(timeout=30)
+    if not poller.done():
+        raise TimeoutError("Azure analysis did not complete within 30 seconds")
+    return list(poller.result())
 
 def sentiment_analy(text, opnion_mining=False):
     if len(text) > 5120:
-        poller = client.begin_analyze_actions(
+        poller = language_client().begin_analyze_actions(
             documents=[text],
             actions=[AnalyzeSentimentAction(show_opinion_mining=opnion_mining)],
             language="en",
         )
-        document_results = list(poller.result())
+        document_results = completed_documents(poller)
         if not document_results or not document_results[0]:
             raise RuntimeError("Azure returned no sentiment analysis result.")
         result = document_results[0][0]
     else:
-        response = client.analyze_sentiment(
+        response = language_client().analyze_sentiment(
             documents=[text],
             show_opinion_mining=opnion_mining,
             language="en",
@@ -48,25 +67,25 @@ def sentiment_analy(text, opnion_mining=False):
 
 
 def ext_summery_generate(text:str, sentence_count:int):
-    response = client.begin_analyze_actions(
+    response = language_client().begin_analyze_actions(
         documents=[text],
         actions=[
             ExtractiveSummaryAction(max_sentence_count=sentence_count)
         ],
         language="en"
     )
-    return list(response.result())[0]
+    return completed_documents(response)[0]
 
 
 def abs_summery_generate(text:str, sentence_count:int):
-    response = client.begin_analyze_actions(
+    response = language_client().begin_analyze_actions(
         documents=[text],
         actions=[
             AbstractiveSummaryAction(sentence_count=sentence_count)
         ],
         language="en",
     )
-    document_results = list(response.result())
+    document_results = completed_documents(response)
     if not document_results or not document_results[0]:
         raise RuntimeError("Azure returned no abstractive summary result.")
 
@@ -99,7 +118,7 @@ def abs_summery_generate(text:str, sentence_count:int):
     return action_results
 
 def translate_to_en(text):
-    response = translation_client.translate(
+    response = translation_client().translate(
         body=[text],
         to_language=['en']
     )
@@ -131,5 +150,4 @@ The Russian attack happened as Ukrainian naval drones sank a Russian warship, th
 
 He said the block of flats in Dymer, a village in the Kyiv region, had been struck by a Russian Shahed drone, possibly one of the jet-powered drones that travel at extremely high speeds and have been launched at Ukraine in large numbers in recent days."""
     pprint(translate_to_en(text))
-    
     
