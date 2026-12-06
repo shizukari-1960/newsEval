@@ -1,10 +1,12 @@
 from functools import lru_cache
+from threading import Lock
 
 from az_cnt import abs_summery_generate, sentiment_analy, translate_to_en
 from sentence_transformers import SentenceTransformer
 from sklearn.metrics.pairwise import cosine_similarity
 
 _EMBEDDING_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
+_EMBEDDING_LOCK = Lock()
 
 
 def _validated_text(value, name):
@@ -108,7 +110,8 @@ def title_simularity_to_text(title, text):
 
     summary_result = abs_summery_generate(text, sentence_count=3)
     summary = _validated_text(_summary_text(summary_result), "generated summary")
-    embeddings = _get_embedding_model().encode([title, summary])
+    with _EMBEDDING_LOCK:
+        embeddings = _get_embedding_model().encode([title, summary])
     return float(cosine_similarity(embeddings[0:1], embeddings[1:2])[0, 0])
 
 
