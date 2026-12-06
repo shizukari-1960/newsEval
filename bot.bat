@@ -1,0 +1,1 @@
+.venv\Scripts\python.exe discord_bot.py
