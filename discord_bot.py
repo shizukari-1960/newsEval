@@ -8,6 +8,7 @@ import az_cnt
 load_dotenv()
 token = os.environ['DISCORD_TOKEN']
 client = discord.Client(intents=discord.Intents.all())
+os.chdir(os.path.dirname(os.path.abspath(__file__)))
 
 @client.event
 async def on_ready():
@@ -16,7 +17,7 @@ async def on_ready():
 @client.event
 async def on_message(message: discord.message.Message):
     #currentWorkLoop = asyncio.get_event_loop() #no need now
-    # i know its async but i dont car. my final is gonna fked up.
+    # i know its async but i dont car.
     
     if message.author == client.user:
         return
@@ -40,6 +41,15 @@ async def on_message(message: discord.message.Message):
             rt = az_cnt.translate(summery_untrans[0].summaries[0].text, 'zh-Hant')
             await message.channel.send(rt)
             return
+        if message.content.startswith('.tts'):
+            sync_success, reason = az_cnt.tts(text=ct)
+            if sync_success:
+                vocal = discord.File('vocal_output/output.mp3')
+                await message.channel.send(file=vocal)
+            else:
+                await message.channel.send(f'Fail: {reason}')
+            return
+
 
 client.run(token)
 

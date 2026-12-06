@@ -9,6 +9,7 @@ from azure.ai.textanalytics import (
     AbstractiveSummaryAction,
     DocumentError,
 )
+import azure.cognitiveservices.speech as speechsdk
 from azure.ai.translation.text import TextTranslationClient
 from azure.core.credentials import AzureKeyCredential
 from pprint import pprint
@@ -32,6 +33,8 @@ def translation_client():
         credential=AzureKeyCredential(os.environ["AZURE_TRANS_KEY"]),
         region="japaneast", connection_timeout=5, read_timeout=15, retry_total=0,
     )
+
+
 
 
 def completed_documents(poller):
@@ -131,6 +134,35 @@ def translate(text, lang):
     )
     return response[0].translations[0].text
 
+def tts(text):
+    from title_eval import _contains_chinese
+    is_chinese = _contains_chinese(text)
+
+    key = os.environ["AZURE_VOCAL_KEY"]
+    endpoint = os.environ["AZURE_VOCAL_ENDPOINT"]
+    region = 'japanwest'
+
+    speech_config = speechsdk.SpeechConfig(subscription=key, region=region)
+    if is_chinese:
+        speech_config.speech_synthesis_voice_name = "zh-TW-HsiaoChenNeural"
+    else:
+        speech_config.speech_synthesis_voice_name = "en-US-JaneNeural"
+
+    speech_config.set_speech_synthesis_output_format(speechsdk.SpeechSynthesisOutputFormat.Audio24Khz160KBitRateMonoMp3)
+
+    audio_config = speechsdk.AudioConfig(filename='vocal_output/output.mp3')
+    synth = speechsdk.SpeechSynthesizer(speech_config=speech_config, audio_config=audio_config)
+
+    result = synth.speak_text_async(text).get()
+
+    if result.reason == speechsdk.ResultReason.SynthesizingAudioCompleted:
+        print("Synth complete.")
+        return True, None
+    elif result.reason == speechsdk.ResultReason.Canceled:
+        cancellation = result.cancellation_details
+        return False, f"Audio synth cancellation: {cancellation.reason}"
+        
+
 
 if __name__ == "__main__":
     text = """"All that was left of Tetiana's flat after the Russian strike was one outer wall with a satellite dish still clinging to it.
@@ -156,5 +188,6 @@ The Russian attack happened as Ukrainian naval drones sank a Russian warship, th
 "We are responding to Russia's aggression," President Volodymyr Zelensky said, calling both vessels legitimate targets.
 
 He said the block of flats in Dymer, a village in the Kyiv region, had been struck by a Russian Shahed drone, possibly one of the jet-powered drones that travel at extremely high speeds and have been launched at Ukraine in large numbers in recent days."""
-    pprint(abs_summery_generate(text,10))
+    text2 = '今天還回來吃飯嗎'
+    print(tts(text2))
     
