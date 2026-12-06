@@ -1,0 +1,46 @@
+import discord
+import os
+from dotenv import load_dotenv
+
+import az_cnt
+
+
+load_dotenv()
+token = os.environ['DISCORD_TOKEN']
+client = discord.Client(intents=discord.Intents.all())
+
+@client.event
+async def on_ready():
+    print(f'目前登入身份：{client.user}')
+
+@client.event
+async def on_message(message: discord.message.Message):
+    #currentWorkLoop = asyncio.get_event_loop() #no need now
+    # i know its async but i dont car. my final is gonna fked up.
+    
+    if message.author == client.user:
+        return
+    if message.author.bot:
+        return
+
+    if message.content.startswith('.'):
+        contents = message.content.split(' ', 1)
+        ct = contents[1]
+        if message.content.startswith('.toen'):
+            rt = az_cnt.translate_to_en(ct)
+            await message.channel.send(rt)
+            return
+        if message.content.startswith('.toch'):
+            rt = az_cnt.translate(ct, 'zh-Hant')
+            await message.channel.send(rt)
+            return
+        if message.content.startswith('.summery'):
+            translated = az_cnt.translate_to_en(ct)
+            summery_untrans = az_cnt.abs_summery_generate(translated, 5)
+            rt = az_cnt.translate(summery_untrans[0].summaries[0].text, 'zh-Hant')
+            await message.channel.send(rt)
+            return
+
+client.run(token)
+
+

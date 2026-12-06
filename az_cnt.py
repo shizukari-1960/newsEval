@@ -124,6 +124,13 @@ def translate_to_en(text):
     )
     return response[0].translations[0].text
 
+def translate(text, lang):
+    response = translation_client().translate(
+        body=[text],
+        to_language=[f'{lang}']
+    )
+    return response[0].translations[0].text
+
 
 if __name__ == "__main__":
     text = """"All that was left of Tetiana's flat after the Russian strike was one outer wall with a satellite dish still clinging to it.
@@ -149,5 +156,5 @@ The Russian attack happened as Ukrainian naval drones sank a Russian warship, th
 "We are responding to Russia's aggression," President Volodymyr Zelensky said, calling both vessels legitimate targets.
 
 He said the block of flats in Dymer, a village in the Kyiv region, had been struck by a Russian Shahed drone, possibly one of the jet-powered drones that travel at extremely high speeds and have been launched at Ukraine in large numbers in recent days."""
-    pprint(translate_to_en(text))
+    pprint(abs_summery_generate(text,10))
     
