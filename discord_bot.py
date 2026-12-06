@@ -13,6 +13,7 @@ os.chdir(os.path.dirname(os.path.abspath(__file__)))
 @client.event
 async def on_ready():
     print(f'目前登入身份：{client.user}')
+    await client.change_presence(activity=discord.CustomActivity(name='.help'))
 
 @client.event
 async def on_message(message: discord.message.Message):
@@ -23,7 +24,17 @@ async def on_message(message: discord.message.Message):
         return
     if message.author.bot:
         return
-
+    if message.content.startswith('.help'):
+        help = """
+```
+.toen: 翻譯為英文
+.toch: 翻譯為中文
+.summery 輸出summery(輸入不限輸出固定為中文)
+.tts 文字轉語音(只有中英文)
+```
+"""
+        await message.channel.send(help)
+        return
     if message.content.startswith('.'):
         contents = message.content.split(' ', 1)
         ct = contents[1]
@@ -49,6 +60,7 @@ async def on_message(message: discord.message.Message):
             else:
                 await message.channel.send(f'Fail: {reason}')
             return
+        
 
 
 client.run(token)
