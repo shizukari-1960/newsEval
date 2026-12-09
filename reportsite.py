@@ -16,8 +16,11 @@ SENTIMENT = {"positive": "正向", "neutral": "中性", "negative": "負向", "m
 CATEGORY = {
     "Organization": "組織", "Product": "產品", "Location": "地點", "Person": "人物",
     "Event": "事件", "policy": "政策", "political_position": "政治觀點", "political_figure": "政治人物",
+    "organization": "組織",
 }
 FRAME = {-2: "明顯不利", -1: "略不利", 0: "整體平衡", 1: "略有利", 2: "明顯有利"}
+STRENGTH_LABEL = {"weak": "弱", "moderate": "中", "strong": "強"}
+DIRECTION_LABEL = {"unfavorable": "不利", "balanced": "平衡", "favorable": "有利"}
 
 
 def _status(result, unavailable):
@@ -81,43 +84,52 @@ def _azure(result, sides):
     return "".join(blocks)
 
 
-def _assessment_list(assessments):
-    return "".join(f'<p>{escape(item["summary"])}</p>' for item in assessments)
+def _evidence_list(evidence):
+    items = []
+    for item in evidence:
+        source = "標題" if item["source"] == "title" else "正文"
+        strength = STRENGTH_LABEL[item["strength"]]
+        direction = DIRECTION_LABEL[item["direction"]]
+        text = escape(item["excerpt"])
+        if item["shortened"]:
+            text += "…"
+        quote = f"<blockquote>{text}</blockquote>" if text else ""
+        reason = f'<p>{escape(item["reason"])}</p>' if item["reason"] else ""
+        items.append(f'<li><small>{source} · {direction} · 證據{strength}</small>{quote}{reason}</li>')
+    if not items:
+        return ""
+    return f'<ul class="evidence">{"".join(items)}</ul>'
+
+
+def _assessment(value):
+    score = value["score"]
+    label = STATUS[value["status"]] if score is None else f'{score:+d} · {FRAME[score]}' if score else f'0 · {FRAME[0]}'
+    strength = value["strength"]
+    marker = f'<span class="tag">最強證據 · {STRENGTH_LABEL[strength]}</span>' if strength else ""
+    summary = f'<p>{escape(value["summary"])}</p>' if value["summary"] else ""
+    return f'<div class="assessment-tags"><span class="tag">{label}</span>{marker}</div>{summary}{_evidence_list(value["evidence"])}'
+
+
+def _camp(name, value):
+    entities = "".join(
+        f'<li><strong>{escape(item["name"])}</strong> '
+        f'<small>{escape(CATEGORY[item["category"]])}</small>{_assessment(item)}</li>'
+        for item in value["entities"]
+    )
+    children = f'<details class="entity-assessments"><summary>子實體評價（{len(value["entities"])}）</summary><ul>{entities}</ul></details>' if entities else ""
+    return f'<div class="side"><h5>{escape(name)}</h5>{_assessment(value)}{children}</div>'
 
 
 def _llm(result, sides):
     if result["status"] != "ok":
         return _status(result, "LLM 結果不可用")
-    if sides:
-        blocks = []
-        for side in sides:
-            value = result["sides"][side["id"]]
-            score = value["score"]
-            label = STATUS[value["status"]] if score is None else f"{score:+d} · {FRAME[score]}"
-            if score == 0:
-                label = f"0 · {FRAME[0]}"
-            summary = f'<p>{escape(value["summary"])}</p>' if value["summary"] else ""
-            blocks.append(
-                f'<div class="side"><h5>{escape(side["name"])}</h5><span class="tag">{label}</span>{summary}</div>'
-            )
-        return "".join(blocks)
     blocks = [
-        f'<p><strong>{escape(item["topic"])}</strong> {escape(item["summary"])}</p>'
-        for item in result["context"]
+        _camp(side["name"], result["sides"][side["id"]]) for side in sides
     ]
-    for camp in result["camps"]:
-        entities = "".join(
-            f'<li><strong>{escape(item["name"])}</strong> '
-            f'<span class="tag">{escape(CATEGORY.get(item["category"], item["category"]))}</span>'
-            f'<small>評價分數 {item["score"]:+.2f}</small>{_assessment_list(item["assessments"])}</li>'
-            for item in camp["entities"]
-        )
-        blocks.append(
-            f'<div class="side"><h5>{escape(camp["name"])}</h5>'
-            f'<span class="tag">評價分數 {camp["score"]:+.2f}</span>'
-            f'{_assessment_list(camp["assessments"])}<ul class="entities">{entities}</ul></div>'
-        )
-    return "".join(blocks)
+    others = "".join(_camp(camp["name"], camp) for camp in result["other_camps"])
+    if others and sides:
+        others = '<details class="entity-assessments"><summary>其他政治對象</summary>' + others + '</details>'
+    return "".join(blocks) + others or '<p class="muted">本文沒有可評分的政治對象。</p>'
 
 
 def _frame_mark(mean):
@@ -132,7 +144,11 @@ def _frame_mark(mean):
 def _media_chart(topic):
     sides = topic["sides"]
     if not sides or not topic["media_summary"]:
-        return ""
+        note = topic.get("frame_note") or (
+            "主題兩方辨識暫不可用。" if topic.get("frame_status") == "unavailable" else
+            "此主題未辨識到適合跨篇比較的兩方。"
+        )
+        return f'<p class="section-note">{escape(note)}</p>'
     note = topic.get("frame_note")
     description = f'<p class="section-note">{escape(note)}</p>' if note else ""
     legend = "".join(
@@ -166,7 +182,8 @@ def _media_chart(topic):
     )
 
 
-def _topic_page(topic, index, topic_names):
+def _topic_page(topic, index, topics):
+    topic_id = escape(topic["id"])
     score_cards, comparisons = [], []
     for article in topic["articles"]:
         title = _article_title(article)
@@ -186,22 +203,24 @@ def _topic_page(topic, index, topic_names):
         )
 
     links = []
-    for position, name in enumerate(topic_names, start=1):
+    for position, target in enumerate(topics, start=1):
         current = ' aria-current="page"' if position == index else ""
-        links.append(f'<a href="#topic-{position}"{current}>{escape(name)}</a>')
+        links.append(f'<a href="#topic-{escape(target["id"])}"{current}>{escape(target["name"])}</a>')
     return f"""
-  <section class="topic-page" id="topic-{index}" aria-labelledby="topic-title-{index}" tabindex="-1">
-    <a class="skip" href="#scores-{index}">跳至主題分析</a>
+  <section class="topic-page" id="topic-{topic_id}" aria-labelledby="topic-title-{topic_id}" tabindex="-1">
+    <span id="topic-{index}"></span>
+    <a class="skip" href="#scores-{topic_id}">跳至主題分析</a>
     <nav class="topic-nav" aria-label="新聞主題">{"".join(links)}</nav>
-    <h2 id="topic-title-{index}">{escape(topic["name"])}</h2>
-    <section class="report-section" id="scores-{index}" tabindex="-1">
+    <h2 id="topic-title-{topic_id}">{escape(topic["name"])}</h2>
+    <section class="report-section" id="scores-{topic_id}" tabindex="-1">
+      <span id="scores-{index}"></span>
       <h3>標題聳動性</h3>
       <p class="section-note">整體分數為情緒落差和關聯性風險的平均。分數愈高，代表標題與正文的落差愈大。</p>
       <div class="score-grid">{"".join(score_cards)}</div>
     </section>
     <section class="report-section">
       <h3>政治實體與報導框架</h3>
-      <p class="section-note">Azure 顯示辨識出的實體與相關觀點情緒。LLM 的框架分數衡量樣本如何呈現指定的兩方，範圍從 −2（明顯不利）到 +2（明顯有利），0 表示整體平衡。有效樣本以 n 表示。</p>
+      <p class="section-note">Azure 顯示實體與觀點情緒。LLM 依引文評估報導如何呈現各方，−2 至 +2 表示不利到有利。證據強度表示線索的明確程度，有效樣本以 n 表示。</p>
       {_media_chart(topic)}
       {"".join(comparisons)}
     </section>
@@ -209,9 +228,8 @@ def _topic_page(topic, index, topic_names):
 
 
 def render_report(report):
-    topic_names = [topic["name"] for topic in report["topics"]]
     topic_pages = "".join(
-        _topic_page(topic, index, topic_names)
+        _topic_page(topic, index, report["topics"])
         for index, topic in enumerate(report["topics"], start=1)
     )
     generated = datetime.fromisoformat(report["generated_at"]).astimezone(timezone(timedelta(hours=8)))

@@ -1,3 +1,4 @@
+# trial run, deprecated
 from openai import OpenAI
 import dotenv
 import json
