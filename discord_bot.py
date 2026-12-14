@@ -1,14 +1,44 @@
 import discord
 import os
+import asyncio
 from dotenv import load_dotenv
+from pprint import pprint
 
 import az_cnt_aio
+from title_eval import title_sensationality
+from political_opm import analyze_political_leaning
+
 
 
 load_dotenv()
 token = os.environ['DISCORD_TOKEN']
 client = discord.Client(intents=discord.Intents.all())
 os.chdir(os.path.dirname(os.path.abspath(__file__))) 
+
+poli_score = [
+    '中立',
+    '輕微正面',
+    '強烈正面',
+    '強烈負面',
+    '輕微負面'
+]
+
+
+def render_political_report(report:dict) -> str:
+    if report['is_political']:
+        sides = [side['name'] for side in report['other_camps']]
+        rt = '偵測到的政治陣營: ' + '/'.join(sides) + '\n'
+        for side in report['other_camps']:
+            rt += f'## {side['name']}\n'
+            rt += f'評價: {poli_score[side['score']]}(分數:{side['score']})\n'
+            rt += f'評語: {side['summary']}\n'
+        return rt
+    else:
+        return '非政治新聞'
+
+
+
+    
 
 @client.event
 async def on_ready():
@@ -32,6 +62,7 @@ async def on_message(message: discord.message.Message):
 .tts 文字轉語音(只有中英文)
 ```
 """
+
         await message.channel.send(help)
         return
     if message.content.startswith('.'):
@@ -64,6 +95,31 @@ async def on_message(message: discord.message.Message):
             else:
                 await message.channel.send(f'Fail: {reason}')
             return
+        if message.content.startswith('.title'):
+            title, text = ct.split(' ',1)
+            print(f'title analy req: title:{title}')
+            try:
+                title_data = await asyncio.to_thread(title_sensationality,title=title, text=text)
+                rt = f"總體風險: {title_data['overall']['risk']} 分數: {title_data['overall']['score']} (分數越高說明風險越高)\n標題內文情緒差距分數: {title_data['emotionality']['score']}\n標題內文相似性分數: {title_data['relevance']['similarity']}"
+                await message.channel.send(rt)
+            except Exception as e:
+                await message.channel.send(f'Internel error: {e}')
+            finally:
+                return
+        if message.content.startswith('.politic'):
+            title, text = ct.split(' ',1)
+            print(f'poli analy req: title:{title}')
+            try:
+                poli_data = await asyncio.to_thread(analyze_political_leaning, text=text, title=title)
+                pprint(poli_data)
+                rt = render_political_report(poli_data)
+                print(rt)
+                await message.channel.send(rt)
+            except Exception as e:
+                await message.channel.send(f'Internel error: {e}\n請重試。')
+            finally:
+                return
+
         
 
 
