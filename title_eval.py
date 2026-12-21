@@ -120,8 +120,8 @@ def title_sensationality(title, text):
     title = _validated_text(title, "title")
     text = _validated_text(text, "text")
     title = _translate_if_chinese(title, "title")
-    text = _translate_if_chinese(text, "text")
-
+    text = _translate_if_chinese(text, "text") #All translated here
+    
     emotionality = title_emotionality(title, text)
     cosine_simularity = title_simularity_to_text(title, text)
     try:
@@ -182,7 +182,7 @@ Then the espionage scandal erupted, and our community of middle-aged leathermen 
 The Chinese did not, as far as we know, pursue Mark Zuckerberg, with his T-shirts that look as if they were acquired at the estate sale of someone for whom Ozempic worked a little too well. They did not go after Sam Altman’s hoodies. If there was a target on Mr. Huang’s back, it was made from a buttery, buttery leather.
 Those of us in the midlife leather-clad community must face what T.S. Eliot called an “overwhelming question”: Do we accessory pivot? Cede the leather jacket to a delusional man trying desperately to look young? Or do we insist that we were that man long before him?
 """
-    print(title_sensationality(title1, text1))
+    #print(title_sensationality(title1, text1))
 
     title2 = '結束中國行返美！川普再籲輝達「讓黃仁勳回鍋」爆：習近平也讚他是人才'
     text2 = """

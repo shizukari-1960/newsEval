@@ -9,7 +9,6 @@ from azure.ai.textanalytics import (
     AbstractiveSummaryAction,
     DocumentError,
 )
-import azure.cognitiveservices.speech as speechsdk
 from azure.ai.translation.text import TextTranslationClient
 from azure.core.credentials import AzureKeyCredential
 from pprint import pprint
@@ -135,6 +134,7 @@ def translate(text, lang):
     return response[0].translations[0].text
 
 def tts(text):
+    import azure.cognitiveservices.speech as speechsdk
     from title_eval import _contains_chinese
     is_chinese = _contains_chinese(text)
 

@@ -9,36 +9,48 @@ import json
 import logging
 from pathlib import Path
 import re
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from time import monotonic, sleep
 import unicodedata
 
 from reportsite import render_report
-from report_topics import TOPIC_FRAME_NOTES, TOPIC_SIDES
+from political_opm import ANALYSIS_VERSION, POLITICAL_MODEL, UnverifiableEvidenceError
 
 ROOT = Path(__file__).resolve().parent
 LOG = logging.getLogger(__name__)
 STAGE_LIMITS = {"title": 120, "azure": 75, "llm": 105}
 BATCH_SIZE = 3
 SENTIMENTS = {"positive", "neutral", "negative", "mixed"}
+REPORT_VERSION = 2
+
+
+def _digest(value):
+    data = json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
 
 def load_articles(news_dir):
     articles = []
     for path in sorted(news_dir.glob("*/*.txt")):
-        topic, media = path.parent.name, path.stem
+        topic = path.parent.name
+        media = path.stem.partition("__")[0] or path.stem
         title, _, body = path.read_text(encoding="utf-8-sig").partition("\n")
         identifier = hashlib.sha256(f"{topic}/{path.name}".encode("utf-8")).hexdigest()[:16]
         articles.append({"id": identifier, "topic": topic, "media": media,
-                         "title": title.strip(), "body": body})
+                         "title": title.strip(), "body": body, "path": path})
     return articles
 
 
-def public_summary(text, sources):
-    """Drop summaries that repeat a substantial verbatim span from the input."""
+def public_summary(text, sources, quotes=()):
+    """Keep the explanation while avoiding duplicate source quotations."""
     if not isinstance(text, str):
         return ""
     clean = re.sub(r"\s+", " ", text).strip()
+    for quote in sorted(set(quotes), key=len, reverse=True):
+        if len(quote) >= 8:
+            if clean == quote:
+                return ""
+            clean = clean.replace(quote, "該處措辭")
     compact = re.sub(r"\s+", "", clean)
     if any(source and source in clean for source in sources if len(source) >= 8):
         return ""
@@ -87,60 +99,53 @@ def public_azure(raw, sides):
     return {"status": "ok" if has_entities else "empty", "sides": groups, "other": other}
 
 
-def _assessment_summaries(assessments, sources):
-    summaries = []
-    for item in assessments:
-        summary = public_summary(item["assessment"], (*sources, item["evidence_sentence"]))
-        if summary:
-            summaries.append({"summary": summary, "score": item["sentiment_score"]})
-    return summaries
-
-
-def public_legacy_llm(result, article):
+def public_politics(result, article):
     if not result["is_political"]:
         return {"status": "non_political"}
     sources = (article["title"], article["body"])
-    return {
-        "status": "ok",
-        "context": [
-            {"topic": item["topic"], "summary": summary}
-            for item in result["social_context"]
-            if (summary := public_summary(item["description"], (*sources, item["evidence_sentence"])))
-        ],
-        "camps": [
-            {
-                "name": camp["name"],
-                "score": camp["overall_sentiment_score"],
-                "assessments": _assessment_summaries(camp["assessments"], sources),
-                "entities": [
-                    {
-                        "name": entity["name"],
-                        "category": entity["category"],
-                        "score": entity["overall_sentiment_score"],
-                        "assessments": _assessment_summaries(entity["assessments"], sources),
-                    }
-                    for entity in camp["sub_entities"]
-                ],
-            }
-            for camp in result["political_camps"]
-        ],
-    }
+    budget = min(120, len(article["body"].strip()) // 4)
+    excerpts = {}
 
+    def assessment(value):
+        nonlocal budget
+        quotes = tuple(item["quote"] for item in value["evidence"])
+        items = []
+        for item in value["evidence"]:
+            quote = item["quote"].strip()
+            if item["source"] == "title":
+                excerpt = quote[:28]
+            elif quote in excerpts:
+                excerpt = excerpts[quote]
+            else:
+                excerpt = quote[:min(28, budget)] if budget >= 8 else ""
+                excerpts[quote] = excerpt
+                budget -= len(excerpt)
+            items.append({
+                "source": item["source"], "excerpt": excerpt,
+                "shortened": bool(excerpt) and len(excerpt) < len(quote),
+                "reason": public_summary(item["reason"], sources, quotes),
+                "direction": item["direction"], "strength": item["strength"],
+            })
+        return {
+            "status": value["status"], "score": value["score"], "strength": value["strength"],
+            "summary": public_summary(value["summary"], sources, quotes), "evidence": items,
+        }
 
-def public_framing(result, article):
-    sources = (article["title"], article["body"])
+    def entities(value):
+        return [
+            {"name": entity["name"][:48], "category": entity["category"], **assessment(entity)}
+            for entity in value["entities"]
+        ]
+
+    def camp(value):
+        return {"name": value["name"][:48], **assessment(value), "entities": entities(value)}
+
+    sides = {side_id: assessment(value) for side_id, value in result["sides"].items()}
+    for side_id, value in result["sides"].items():
+        sides[side_id]["entities"] = entities(value)
     return {
-        "status": "ok",
-        "sides": {
-            side_id: {
-                "status": value["status"],
-                "score": value["score"],
-                "summary": public_summary(
-                    value["summary"], (*sources, *(item["quote"] for item in value["evidence"]))
-                ),
-            }
-            for side_id, value in result.items()
-        },
+        "status": "ok", "sides": sides,
+        "other_camps": [camp(value) for value in result["other_camps"]],
     }
 
 
@@ -156,33 +161,84 @@ def _save_private_result(private_dir, article, stage, result):
         path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def _azure_analysis(article, sides, private_dir=None):
-    from azopm_test import analyze_text
+class AnalysisCache:
+    def __init__(self, root):
+        self.root = root
+        self.legacy_runs = sorted((path for path in root.iterdir() if path.is_dir()), reverse=True)
 
-    raw = analyze_text(article["body"])
-    _save_private_result(private_dir, article, "azure", json.loads(raw))
-    return public_azure(raw, sides)
+    def read(self, stage, key):
+        try:
+            return json.loads((self.root / "cache-v2" / stage / f"{key}.json").read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            return None
+
+    def write(self, stage, key, result):
+        directory = self.root / "cache-v2" / stage
+        directory.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as file:
+            json.dump(result, file, ensure_ascii=False)
+        Path(file.name).replace(directory / f"{key}.json")
+
+    def legacy_azure(self, article):
+        # Older run files have no source digest. Reuse only when the source predates the analysis.
+        timestamp = article["path"].stat().st_mtime_ns
+        for run in self.legacy_runs:
+            path = run / f"{article['id']}-azure.json"
+            if path.is_file() and timestamp <= path.stat().st_mtime_ns:
+                try:
+                    return json.loads(path.read_text(encoding="utf-8"))
+                except ValueError:
+                    continue
+        return None
 
 
-def _llm_analysis(article, sides, private_dir=None):
-    from political_opm import analyze_political_framing, analyze_political_leaning
+def _cached_title(article, cache, refresh):
+    key = _digest([article["title"], article["body"]])
+    result = None if refresh or cache is None else cache.read("title", key)
+    if result is None:
+        result = _title_analysis(article)
+        if cache is not None:
+            cache.write("title", key, result)
+    return result
 
-    if sides:
-        result = analyze_political_framing(article["title"], article["body"], sides)
-        _save_private_result(private_dir, article, "llm", result)
-        return public_framing(result, article)
-    result = analyze_political_leaning(article["body"])
+
+def _azure_analysis(article, sides, private_dir=None, cache=None):
+    key = _digest(["zh-Hant", article["body"]])
+    result = cache.read("azure", key) if cache is not None else None
+    if result is None and cache is not None:
+        result = cache.legacy_azure(article)
+    if result is None:
+        from azopm_test import analyze_text
+
+        result = json.loads(analyze_text(article["body"]))
+    projected = public_azure(json.dumps(result), sides)
+    if cache is not None:
+        cache.write("azure", key, result)
+    _save_private_result(private_dir, article, "azure", result)
+    return projected
+
+
+def _llm_analysis(article, sides, private_dir=None, cache=None, refresh=False):
+    from political_opm import analyze_political_leaning
+
+    key = _digest([ANALYSIS_VERSION, POLITICAL_MODEL, article["topic"], article["title"], article["body"], sides])
+    result = None if refresh or cache is None else cache.read("llm", key)
+    if result is None:
+        result = analyze_political_leaning(
+            article["body"], title=article["title"], topic=article["topic"], sides=sides
+        )
+        if cache is not None:
+            cache.write("llm", key, result)
     _save_private_result(private_dir, article, "llm", result)
-    return public_legacy_llm(result, article)
+    return public_politics(result, article)
 
 
 def _transient(error):
     status = getattr(error, "status_code", None)
     return (
-        isinstance(error, (TimeoutError, ConnectionError))
+        isinstance(error, (TimeoutError, ConnectionError, UnverifiableEvidenceError))
         or type(error).__name__ in {
             "APITimeoutError", "APIConnectionError", "ServiceRequestError", "ServiceResponseError",
-            "UnverifiableEvidenceError",
         }
         or status in {408, 429, 500, 502, 503, 504}
     )
@@ -198,22 +254,23 @@ def _run_analysis(stage, article_id, analyze, *args):
         except Exception as error:
             LOG.warning("%s %s attempt %s: %s (HTTP %s)", article_id, stage, attempt + 1,
                         type(error).__name__, getattr(error, "status_code", None))
+            if isinstance(error, UnverifiableEvidenceError):
+                LOG.info("%s %s evidence check: %s", article_id, stage, error)
             if attempt or not _transient(error):
                 return {"status": "unavailable"}
             sleep(1)
 
 
-def _submit_article(article, pools, private_dir):
-    sides = TOPIC_SIDES.get(article["topic"], ())
+def _submit_article(article, pools, private_dir, cache, refresh, sides):
     public = {key: article[key] for key in ("id", "topic", "media")}
     public["headline"] = article["title"]
     if not article["title"] or not article["body"].strip():
         status = "missing_title" if not article["title"] else "missing_body"
         return {**public, **{stage: {"status": status} for stage in STAGE_LIMITS}}, {}
     stages = {
-        "title": (_title_analysis, article),
-        "azure": (_azure_analysis, article, sides, private_dir),
-        "llm": (_llm_analysis, article, sides, private_dir),
+        "title": (_cached_title, article, cache, refresh),
+        "azure": (_azure_analysis, article, sides, private_dir, cache),
+        "llm": (_llm_analysis, article, sides, private_dir, cache, refresh),
     }
     return public, {
         name: pools[name].submit(_run_analysis, name, public["id"], *args)
@@ -221,14 +278,16 @@ def _submit_article(article, pools, private_dir):
     }
 
 
-def _run_articles(articles, private_dir=None):
+def _run_articles(articles, private_dir=None, *, plans=None, cache=None, refresh=False):
     # Separate pools keep a slow provider from occupying another provider's workers.
     pools = {name: ThreadPoolExecutor(max_workers=BATCH_SIZE) for name in STAGE_LIMITS}
+    plans = plans or {}
     try:
         for offset in range(0, len(articles), BATCH_SIZE):
             start = monotonic()
             batch = [
-                _submit_article(article, pools, private_dir)
+                _submit_article(article, pools, private_dir, cache, refresh,
+                                plans.get(article["topic"], {}).get("sides", ()))
                 for article in articles[offset:offset + BATCH_SIZE]
             ]
             for name, limit in sorted(STAGE_LIMITS.items(), key=lambda entry: entry[1]):
@@ -275,31 +334,66 @@ def _summarize_side(articles, side_id):
     return {"count": len(scores), "mean": round(sum(scores) / len(scores), 2) if scores else None}
 
 
-def build_topic(name, articles):
-    sides = TOPIC_SIDES.get(name, ())
-    topic = {
+def _topic_plan(name, articles, cache, refresh):
+    from political_opm import discover_political_sides
+
+    titles = sorted({article["title"] for article in articles if article["title"]})
+    if not titles:
+        return {"status": "ok", "sides": [], "rationale": ""}
+    key = _digest([ANALYSIS_VERSION, POLITICAL_MODEL, name, titles])
+    previous_key = _digest([ANALYSIS_VERSION, POLITICAL_MODEL, name])
+    prior = cache.read("topic-latest", previous_key) if cache is not None else None
+    result = None if refresh or cache is None else cache.read("topic", key)
+    if result is None:
+        def discover():
+            previous_sides = prior["sides"] if prior else ()
+            return {"status": "ok", **discover_political_sides(name, titles, previous_sides)}
+
+        result = _run_analysis("topic", previous_key[:16], discover)
+        if result["status"] != "ok":
+            return prior or {"status": "unavailable", "sides": [], "rationale": ""}
+        if cache is not None:
+            cache.write("topic", key, result)
+    if cache is not None:
+        cache.write("topic-latest", previous_key, result)
+    return result
+
+
+def build_topic(name, articles, plan):
+    sides = plan["sides"]
+    return {
+        "id": _digest(name)[:12],
         "name": name,
         "sides": [{"id": side["id"], "name": side["name"]} for side in sides],
         "articles": articles,
         "media_summary": summarize_media(articles, sides) if sides else [],
+        "frame_note": plan["rationale"][:160],
+        "frame_status": plan["status"],
     }
-    if name in TOPIC_FRAME_NOTES:
-        topic["frame_note"] = TOPIC_FRAME_NOTES[name]
-    return topic
 
 
-def build_report(news_dir, private_dir=None):
+def build_report(news_dir, private_dir=None, *, cache=None, refresh=False):
     if private_dir is not None:
         private_dir.mkdir(parents=True, exist_ok=True)
-    articles = list(_run_articles(load_articles(news_dir), private_dir))
+    sources = load_articles(news_dir)
+    by_topic = defaultdict(list)
+    for article in sources:
+        by_topic[article["topic"]].append(article)
+    with ThreadPoolExecutor(max_workers=BATCH_SIZE) as pool:
+        futures = {
+            name: pool.submit(_topic_plan, name, group, cache, refresh)
+            for name, group in by_topic.items()
+        }
+        plans = {name: future.result() for name, future in futures.items()}
+    articles = list(_run_articles(sources, private_dir, plans=plans, cache=cache, refresh=refresh))
     grouped = defaultdict(list)
     for article in articles:
         grouped[article["topic"]].append(article)
     return {
-        "schema_version": 1,
+        "schema_version": REPORT_VERSION,
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "article_count": len(articles),
-        "topics": [build_topic(name, group) for name, group in grouped.items()],
+        "topics": [build_topic(name, group, plans[name]) for name, group in grouped.items()],
     }
 
 
@@ -328,6 +422,8 @@ def main():
     parser.add_argument("--news-dir", type=Path, default=ROOT / "news")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "dist")
     parser.add_argument("--private-dir", type=Path, default=ROOT / ".cache" / "reportgen")
+    parser.add_argument("--update", choices=("all", "incremental"), default="incremental",
+                        help="all reruns topic discovery and LLM/title analyses; incremental reuses matching results.")
     args = parser.parse_args()
     if not args.news_dir.is_dir():
         parser.error(f"News directory does not exist: {args.news_dir}")
@@ -343,7 +439,8 @@ def main():
         )
         for provider in ("azure", "httpx", "httpx2", "openai"):
             logging.getLogger(provider).setLevel(logging.WARNING)
-        report = build_report(args.news_dir, run_dir)
+        report = build_report(args.news_dir, run_dir, cache=AnalysisCache(private_dir),
+                              refresh=args.update == "all")
         write_site(report, output_dir)
     except (RuntimeError, OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
