@@ -2,7 +2,6 @@ import discord
 import os
 import asyncio
 from dotenv import load_dotenv
-from pprint import pprint
 
 import az_cnt_aio
 from title_eval import title_sensationality
@@ -30,7 +29,8 @@ def render_political_report(report:dict) -> str:
         rt = '偵測到的政治陣營: ' + '/'.join(sides) + '\n'
         for side in report['other_camps']:
             rt += f'## {side['name']}\n'
-            rt += f'評價: {poli_score[side['score']]}(分數:{side['score']})\n'
+            assessment = poli_score[side['score']] if side['score'] != None else '評價證據不足'
+            rt += f'評價: {assessment}(分數:{side['score']})\n'
             rt += f'評語: {side['summary']}\n'
         return rt
     else:
@@ -60,6 +60,8 @@ async def on_message(message: discord.message.Message):
 .toch 翻譯為中文
 .summary 輸出summary(輸入不限輸出固定為中文)
 .tts 文字轉語音(只有中英文)
+.title <標題> <內文> 標題分析(標題內部空格需去除!)
+.politic 政治分析
 ```
 """
 
@@ -111,9 +113,7 @@ async def on_message(message: discord.message.Message):
             print(f'poli analy req: title:{title}')
             try:
                 poli_data = await asyncio.to_thread(analyze_political_leaning, text=text, title=title)
-                pprint(poli_data)
                 rt = render_political_report(poli_data)
-                print(rt)
                 await message.channel.send(rt)
             except Exception as e:
                 await message.channel.send(f'Internel error: {e}\n請重試。')
